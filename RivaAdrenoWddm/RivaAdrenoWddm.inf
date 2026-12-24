@@ -1,0 +1,52 @@
+[Version]
+Signature   = "$WINDOWS NT$"
+Class       = Display
+ClassGUID   = {4d36e968-e325-11ce-bfc1-08002be10318}
+Provider    = %ProviderName%
+DriverVer   = 12/16/2026,1.0.0.7
+CatalogFile = RivaAdrenoWddm.cat
+PnpLockdown = 1
+
+[DestinationDirs]
+DefaultDestDir = 13
+
+[SourceDisksNames]
+1 = %DiskName%,,,""
+
+[SourceDisksFiles]
+RivaAdrenoWddm.sys = 1,,
+
+[Manufacturer]
+%ProviderName% = Standard,NTARM64
+
+[Standard.NTARM64]
+%DeviceDesc% = RivaAdrenoWddm_Inst, ACPI\RIVA0308
+
+[RivaAdrenoWddm_Inst.NTARM64]
+FeatureScore = F9
+CopyFiles    = RivaAdrenoWddm_CopyFiles
+AddReg       = RivaAdrenoWddm_AddReg
+
+[RivaAdrenoWddm_CopyFiles]
+RivaAdrenoWddm.sys,,,2
+
+[RivaAdrenoWddm_AddReg]
+HKR,, VgaCompatible,           %REG_DWORD%,    0
+
+[RivaAdrenoWddm_Inst.NTARM64.Services]
+AddService = RivaAdrenoWddm, 0x00000002, RivaAdrenoWddm_Service
+
+[RivaAdrenoWddm_Service]
+DisplayName    = %ServiceDesc%
+ServiceType    = 1 ; SERVICE_KERNEL_DRIVER
+StartType      = 3 ; SERVICE_DEMAND_START
+ErrorControl   = 0 ; SERVICE_ERROR_IGNORE (safe fallback to BasicDisplay on error)
+ServiceBinary  = %13%\RivaAdrenoWddm.sys
+
+[Strings]
+REG_MULTI_SZ = 0x00010000
+REG_DWORD    = 0x00010001
+ProviderName = "Qualcomm"
+DiskName     = "Qualcomm Adreno 308 Driver Disk"
+DeviceDesc   = "Qualcomm Adreno 308"
+ServiceDesc  = "Qualcomm Adreno 308 Display Driver"

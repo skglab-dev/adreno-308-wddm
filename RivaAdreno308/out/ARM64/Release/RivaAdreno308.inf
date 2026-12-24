@@ -1,0 +1,51 @@
+[Version]
+Signature   = "$WINDOWS NT$"
+Class       = System
+ClassGuid   = {4d36e97d-e325-11ce-bfc1-08002be10318}
+Provider    = %ProviderName%
+DriverVer   = 12/16/2026,0.2.3.0
+CatalogFile = RivaAdreno308.cat
+PnpLockdown = 1
+
+[DestinationDirs]
+DefaultDestDir = 13
+
+[SourceDisksNames]
+1 = %DiskName%,,,""
+
+[SourceDisksFiles]
+RivaAdreno308.sys = 1,,
+
+[Manufacturer]
+%ProviderName% = Standard,NTARM64
+
+[Standard.NTARM64]
+%DeviceDesc% = RivaAdreno308_Install, ACPI\RIVA0308
+
+[RivaAdreno308_Install.NTARM64]
+CopyFiles = RivaAdreno308_CopyFiles
+
+[RivaAdreno308_CopyFiles]
+RivaAdreno308.sys,,,2
+
+[RivaAdreno308_Install.NTARM64.Services]
+AddService = RivaAdreno308, 2, RivaAdreno308_Service
+
+[RivaAdreno308_Service]
+DisplayName    = %ServiceDesc%
+ServiceType    = 1
+StartType      = 3
+ErrorControl   = 1
+ServiceBinary  = %13%\RivaAdreno308.sys
+
+[RivaAdreno308_Install.NTARM64.Wdf]
+KmdfService = RivaAdreno308, RivaAdreno308_wdfsect
+
+[RivaAdreno308_wdfsect]
+KmdfLibraryVersion = 1.15
+
+[Strings]
+ProviderName = "WoA Riva Open-Source GPU"
+DiskName     = "Adreno 308 Stage 1 Bring-up Disk"
+DeviceDesc   = "Qualcomm Adreno 308 GPU (Stage 1 Bring-up)"
+ServiceDesc  = "Qualcomm Adreno 308 Stage 1 Bring-up Driver"

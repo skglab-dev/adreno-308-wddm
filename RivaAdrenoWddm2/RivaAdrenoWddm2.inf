@@ -1,0 +1,66 @@
+[Version]
+Signature   = "$WINDOWS NT$"
+Class       = Display
+ClassGUID   = {4d36e968-e325-11ce-bfc1-08002be10318}
+Provider    = %ProviderName%
+DriverVer   = 12/24/2026,2.0.0.19
+CatalogFile = RivaAdrenoWddm2.cat
+PnpLockdown = 1
+
+[DestinationDirs]
+DefaultDestDir       = 13
+RivaWddm2_UmdFiles   = 11
+
+[SourceDisksNames]
+1 = %DiskName%,,,""
+
+[SourceDisksFiles]
+RivaAdrenoWddm2.sys = 1,,
+RivaAdrenoUmd.dll   = 1,,
+
+[Manufacturer]
+%ProviderName% = Standard,NTARM64
+
+[Standard.NTARM64]
+%DeviceDesc% = RivaAdrenoWddm2_Inst, ACPI\RIVA0308
+
+[RivaAdrenoWddm2_Inst.NTARM64]
+FeatureScore = D1
+CopyFiles    = RivaWddm2_KmdFiles, RivaWddm2_UmdFiles
+AddReg       = RivaWddm2_AddReg
+
+[RivaWddm2_KmdFiles]
+RivaAdrenoWddm2.sys,,,2
+
+[RivaWddm2_UmdFiles]
+RivaAdrenoUmd.dll,,,0x00004000
+
+[RivaWddm2_UmdFiles.security]
+"D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;GRGX;;;BU)(A;;GRGX;;;AC)(A;;GRGX;;;S-1-15-2-2)"
+
+[RivaWddm2_AddReg]
+HKR,, VgaCompatible,           %REG_DWORD%,    0
+HKR,, InstalledDisplayDrivers, %REG_MULTI_SZ%, RivaAdrenoUmd
+HKR,, UserModeDriverName,      %REG_MULTI_SZ%, RivaAdrenoUmd.dll, RivaAdrenoUmd.dll, RivaAdrenoUmd.dll, RivaAdrenoUmd.dll
+HKR,, UserModeDriverGUID,      %REG_SZ%,       "{A3080001-5A00-4E17-9000-524956413330}"
+HKLM,"SYSTEM\CurrentControlSet\Control\GraphicsDrivers\Scheduler",EnablePreemption,%REG_DWORD%,0
+
+[RivaAdrenoWddm2_Inst.NTARM64.Services]
+AddService = RivaAdrenoWddm2, 0x00000002, RivaAdrenoWddm2_Service
+
+[RivaAdrenoWddm2_Service]
+DisplayName    = %ServiceDesc%
+ServiceType    = 1 ; SERVICE_KERNEL_DRIVER
+StartType      = 3 ; SERVICE_DEMAND_START
+ErrorControl   = 0 ; SERVICE_ERROR_IGNORE (safe fallback)
+ServiceBinary  = %13%\RivaAdrenoWddm2.sys
+LoadOrderGroup = Video
+
+[Strings]
+REG_SZ       = 0x00000000
+REG_MULTI_SZ = 0x00010000
+REG_DWORD    = 0x00010001
+ProviderName = "Qualcomm"
+DiskName     = "Qualcomm Adreno 308 WDDM 2.0 Driver Disk"
+DeviceDesc   = "Qualcomm Adreno 308"
+ServiceDesc  = "Qualcomm Adreno 308 WDDM 2.0 Display & Render Driver"

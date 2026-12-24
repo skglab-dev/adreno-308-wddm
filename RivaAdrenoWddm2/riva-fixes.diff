@@ -1,0 +1,301 @@
+--- orig.c	2026-12-17 03:36:51.137031759 +0000
++++ RivaAdrenoWddm2.c	2026-12-17 03:37:07.277102816 +0000
+@@ -52,13 +52,13 @@
+ 
+ #define A3XX_RBBM_CLOCK_CTL       (0x010U * 4U)
+ #define A3XX_RBBM_SP_HYST_CNT     (0x012U * 4U)
+-#define A3XX_RBBM_WAIT_IDLE_CLKS  (0x013U * 4U)
++#define A3XX_RBBM_WAIT_IDLE_CLKS  (0x033U * 4U)
+ #define A3XX_RBBM_SW_RESET_CMD    (0x018U * 4U)
+ #define A3XX_RBBM_AHB_CTL0        (0x020U * 4U)
+ #define A3XX_RBBM_AHB_CTL1        (0x021U * 4U)
+-#define A3XX_RBBM_RBBM_CTL        (0x022U * 4U)
++#define A3XX_RBBM_RBBM_CTL        (0x100U * 4U)
+ #define A3XX_RBBM_STATUS          (0x030U * 4U)
+-#define A3XX_RBBM_GPU_BUSY_MASKED (0x045U * 4U)
++#define A3XX_RBBM_GPU_BUSY_MASKED (0x088U * 4U)
+ #define A3XX_RBBM_INT_0_STATUS    (0x064U * 4U)
+ 
+ #define A3XX_CP_RB_BASE           (0x1C0U * 4U)
+@@ -71,6 +71,12 @@
+ #define A3XX_CP_ME_STATUS         (0x1F7U * 4U)
+ #define A3XX_CP_ME_RAM_WADDR      (0x1F8U * 4U)
+ #define A3XX_CP_ME_RAM_DATA       (0x1FAU * 4U)
++#define A3XX_CP_QUEUE_THRESHOLDS  (0x1D5U * 4U)
++#define A3XX_CP_DEBUG             (0x1FCU * 4U)
++#define A3XX_UCHE_CACHE_MODE      (0x0E82U * 4U)
++#define A3XX_VBIF_OUT_RD_LIM0     (0x3034U * 4U)
++#define A3XX_VBIF_OUT_WR_LIM0     (0x3035U * 4U)
++#define A3XX_VBIF_RR_QOS_ARB      (0x3049U * 4U)
+ #define A3XX_CP_SCRATCH_REG0      (0x578U * 4U)
+ #define A3XX_CP_SCRATCH_REG1_IDX  0x579U
+ #define A3XX_CP_SCRATCH_REG1      (0x579U * 4U)
+@@ -144,6 +150,9 @@
+     PULONG                              FenceVa;
+     PHYSICAL_ADDRESS                    FencePa;
+     ULONG                               RbWptr;
++    PVOID volatile                      ScanSrc;     /* PRIVA_ALLOC being scanned out */
++    volatile LONG                       ScanDirty;
++    PHYSICAL_ADDRESS                    FlipAddress; /* reported back at VSync */
+     BOOLEAN                             GpuReady;
+ } RIVA_ADAPTER, *PRIVA_ADAPTER;
+ 
+@@ -266,13 +275,10 @@
+ 
+     /* 3. Enable OXILI + BIMC_GFX + GPU SMMU clocks */
+     ULONG v = 0;
+-    (VOID)EnableOxiliCbcr(ox, OXILI_AON_CBCR, &v);
+     BOOLEAN ahbOk   = EnableOxiliCbcr(ox, OXILI_AHB_CBCR, &v);
+     (VOID)EnableOxiliCbcr(ox, OXILI_BIMC_GPU_CBCR, &v);
+     (VOID)EnableOxiliCbcr(ox, OXILI_BIMC_GFX_CBCR, &v);
+     BOOLEAN gfx3dOk = EnableOxiliCbcr(ox, OXILI_GFX3D_CBCR, &v);
+-    (VOID)EnableOxiliCbcr(ox, OXILI_GMEM_CBCR, &v);
+-    (VOID)EnableOxiliCbcr(ox, OXILI_TIMER_CBCR, &v);
+ 
+     pa.QuadPart = GCC_SMMU_VOTE_PAGE_PHYS;
+     PVOID vaVote = MmMapIoSpace(pa, PAGE_SIZE, MmNonCached);
+@@ -303,6 +309,10 @@
+     WRITE_REGISTER_ULONG((volatile ULONG *)(kg + A3XX_RBBM_AHB_CTL1),        0xA6FFFFFFU);
+     WRITE_REGISTER_ULONG((volatile ULONG *)(kg + A3XX_RBBM_RBBM_CTL),        0x00030000U);
+     WRITE_REGISTER_ULONG((volatile ULONG *)(kg + A3XX_CP_SCRATCH_REG1),      0x00000000U);
++    WRITE_REGISTER_ULONG((volatile ULONG *)(kg + A3XX_VBIF_RR_QOS_ARB),      0x00000003U);
++    WRITE_REGISTER_ULONG((volatile ULONG *)(kg + A3XX_VBIF_OUT_RD_LIM0),     0x00000010U);
++    WRITE_REGISTER_ULONG((volatile ULONG *)(kg + A3XX_VBIF_OUT_WR_LIM0),     0x00000010U);
++    WRITE_REGISTER_ULONG((volatile ULONG *)(kg + A3XX_UCHE_CACHE_MODE),      0x00000001U);
+ 
+     /* 5. Allocate Ringbuffer (32 KB) + Fence Page (4 KB) < 4 GB */
+     PHYSICAL_ADDRESS lowA, highA, bndA;
+@@ -320,11 +330,12 @@
+ 
+     /* 6. Halt CP ME/PFP, configure RB, upload official A300 PFP + PM4 microcode */
+     WRITE_REGISTER_ULONG((volatile ULONG *)(kg + A3XX_CP_ME_CNTL), 0x50000000U);
+-    WRITE_REGISTER_ULONG((volatile ULONG *)(kg + A3XX_CP_RB_CNTL), (ADRENO_RB_SIZE_LOG2_QW & 0x3FU) | (1U << 27));
++    WRITE_REGISTER_ULONG((volatile ULONG *)(kg + A3XX_CP_RB_CNTL), (ADRENO_RB_SIZE_LOG2_QW & 0x3FU) | (2U << 8) | (1U << 27));
+     WRITE_REGISTER_ULONG((volatile ULONG *)(kg + A3XX_CP_RB_BASE), Adp->RbPa.LowPart);
+     WRITE_REGISTER_ULONG((volatile ULONG *)(kg + A3XX_CP_RB_RPTR), 0U);
+     WRITE_REGISTER_ULONG((volatile ULONG *)(kg + A3XX_CP_RB_WPTR), 0U);
+ 
++    WRITE_REGISTER_ULONG((volatile ULONG *)(kg + A3XX_CP_DEBUG), (1U << 25) | (1U << 27));
+     WRITE_REGISTER_ULONG((volatile ULONG *)(kg + A3XX_CP_PFP_UCODE_ADDR), 0U);
+     for (ULONG i = 1; i < gA300PfpUcode_COUNT; i++) {
+         WRITE_REGISTER_ULONG((volatile ULONG *)(kg + A3XX_CP_PFP_UCODE_DATA), gA300PfpUcode[i]);
+@@ -373,6 +384,7 @@
+     Adp->RbVa[idx++] = 0x00000000U;
+ 
+     KeMemoryBarrier();
++    WRITE_REGISTER_ULONG((volatile ULONG *)(kg + A3XX_CP_QUEUE_THRESHOLDS), 0x000E0602U); /* IB1=2, IB2=6, ST=14 */
+     WRITE_REGISTER_ULONG((volatile ULONG *)(kg + A3XX_CP_ME_CNTL), 0x00000000U);
+     KeStallExecutionProcessor(50);
+     WRITE_REGISTER_ULONG((volatile ULONG *)(kg + A3XX_CP_RB_WPTR), idx);
+@@ -385,6 +397,9 @@
+ 
+     Adp->GpuReady = (Adp->FenceVa[0] == ADRENO_FENCE_MAGIC);
+     WriteDiagDword(L"GpuScratch1", READ_REGISTER_ULONG((volatile ULONG *)(kg + A3XX_CP_SCRATCH_REG1)));
++    WriteDiagDword(L"GpuRptr",     READ_REGISTER_ULONG((volatile ULONG *)(kg + A3XX_CP_RB_RPTR)));
++    WriteDiagDword(L"GpuWptr",     idx);
++    WriteDiagDword(L"GpuStatus",   READ_REGISTER_ULONG((volatile ULONG *)(kg + A3XX_RBBM_STATUS)));
+     WriteDiagDword(L"GpuFenceVal", Adp->FenceVa[0]);
+     WriteDiagDword(L"GpuFlushVal", Adp->FenceVa[1]);
+     WriteDiagDword(L"GpuInitOk",   Adp->GpuReady ? 1U : 0U);
+@@ -396,6 +411,13 @@
+     )
+ {
+     Adp->GpuReady = FALSE;
++    if (Adp->KgslVa != NULL && Adp->RbVa != NULL) {
++        PUCHAR kg = (PUCHAR)Adp->KgslVa;
++        WRITE_REGISTER_ULONG((volatile ULONG *)(kg + A3XX_CP_ME_CNTL), 0x50000000U);
++        WRITE_REGISTER_ULONG((volatile ULONG *)(kg + A3XX_RBBM_SW_RESET_CMD), 1U);
++        KeStallExecutionProcessor(100);
++        WRITE_REGISTER_ULONG((volatile ULONG *)(kg + A3XX_RBBM_SW_RESET_CMD), 0U);
++    }
+     if (Adp->RbVa != NULL) {
+         MmFreeContiguousMemory(Adp->RbVa);
+         Adp->RbVa = NULL;
+@@ -418,6 +440,32 @@
+  * 60 Hz Software VSync Timer DPC
+  * ------------------------------------------------------------------------- */
+ 
++typedef struct _RIVA_NOTIFY {
++    PRIVA_ADAPTER                  Adp;
++    DXGKARGCB_NOTIFY_INTERRUPT_DATA Data;
++} RIVA_NOTIFY;
++
++static BOOLEAN
++RivaNotifySync(_In_ PVOID Ctx)
++{
++    RIVA_NOTIFY *n = (RIVA_NOTIFY *)Ctx;
++    n->Adp->DxgkIf.DxgkCbNotifyInterrupt(n->Adp->DeviceHandle, &n->Data);
++    n->Adp->DxgkIf.DxgkCbQueueDpc(n->Adp->DeviceHandle);
++    return TRUE;
++}
++
++static NTSTATUS
++RivaNotify(_In_ PRIVA_ADAPTER Adp, _In_ const DXGKARGCB_NOTIFY_INTERRUPT_DATA *Data)
++{
++    RIVA_NOTIFY n;
++    BOOLEAN ret = FALSE;
++    n.Adp  = Adp;
++    n.Data = *Data;
++    return Adp->DxgkIf.DxgkCbSynchronizeExecution(Adp->DeviceHandle, RivaNotifySync, &n, 0, &ret);
++}
++
++static VOID ScanoutBlitSurface(PRIVA_ADAPTER, const UCHAR *, ULONG, ULONG, ULONG);
++
+ static KDEFERRED_ROUTINE RivaVsyncTimerDpc;
+ static VOID
+ RivaVsyncTimerDpc(
+@@ -431,18 +479,23 @@
+     UNREFERENCED_PARAMETER(SystemArgument1);
+     UNREFERENCED_PARAMETER(SystemArgument2);
+     PRIVA_ADAPTER adp = (PRIVA_ADAPTER)DeferredContext;
+-    if (adp == NULL || !adp->Started || InterlockedCompareExchange(&adp->VsyncEnabled, 0, 0) == 0) {
+-        return;
++    if (adp == NULL || !adp->Started) return;
++
++    if (InterlockedExchange(&adp->ScanDirty, 0) != 0) {
++        PRIVA_ALLOC a = (PRIVA_ALLOC)InterlockedCompareExchangePointer(&adp->ScanSrc, NULL, NULL);
++        if (a != NULL && a->MappedVa != NULL) {
++            ScanoutBlitSurface(adp, (const UCHAR *)a->MappedVa, a->Width, a->Height, a->Pitch);
++        }
+     }
++    if (InterlockedCompareExchange(&adp->VsyncEnabled, 0, 0) == 0) return;
+ 
+     DXGKARGCB_NOTIFY_INTERRUPT_DATA notify;
+     RtlZeroMemory(&notify, sizeof(notify));
+     notify.InterruptType = DXGK_INTERRUPT_CRTC_VSYNC;
+     notify.CrtcVsync.VidPnTargetId = adp->ChildUid;
+-    notify.CrtcVsync.PhysicalAddress = adp->DisplayInfo.PhysicAddress;
++    notify.CrtcVsync.PhysicalAddress = adp->FlipAddress;
+ 
+-    adp->DxgkIf.DxgkCbNotifyInterrupt(adp->DeviceHandle, &notify);
+-    adp->DxgkIf.DxgkCbQueueDpc(adp->DeviceHandle);
++    (VOID)RivaNotify(adp, &notify);
+ }
+ 
+ /* -------------------------------------------------------------------------
+@@ -549,6 +602,13 @@
+     return STATUS_SUCCESS;
+ }
+ 
++static BOOLEAN
++RivaSyncProbe(_In_ PVOID Ctx)
++{
++    UNREFERENCED_PARAMETER(Ctx);
++    return TRUE;
++}
++
+ static NTSTATUS APIENTRY
+ RivaStartDevice(
+     _In_  PVOID              MiniportDeviceContext,
+@@ -599,8 +659,25 @@
+     InitAdreno308Hardware(adp);
+ 
+     adp->SourceVisible = TRUE;
++    adp->FlipAddress   = adp->DisplayInfo.PhysicAddress;
+     adp->Started       = TRUE;
+ 
++    {
++        DXGKARGCB_NOTIFY_INTERRUPT_DATA dummy;
++        RIVA_NOTIFY n;
++        BOOLEAN ret = FALSE;
++        RtlZeroMemory(&dummy, sizeof(dummy));
++        n.Adp = adp; n.Data = dummy;
++        /* Diagnostic only: does the device have a connected interrupt? */
++        NTSTATUS sync = adp->DxgkIf.DxgkCbSynchronizeExecution(
++            adp->DeviceHandle, RivaSyncProbe, &n, 0, &ret);
++        WriteDiagDword(L"DiagSyncStatus", (ULONG)sync);
++    }
++
++    LARGE_INTEGER due;
++    due.QuadPart = -166667LL;
++    KeSetTimerEx(&adp->VsyncTimer, due, 16, &adp->VsyncDpc);
++
+     *NumberOfVideoPresentSources = 1;
+     *NumberOfChildren            = 1;
+     return STATUS_SUCCESS;
+@@ -1080,15 +1157,12 @@
+     _In_ CONST DXGKARG_DESTROYALLOCATION *pDestroy
+     )
+ {
+-    UNREFERENCED_PARAMETER(hAdapter);
++    PRIVA_ADAPTER adp = (PRIVA_ADAPTER)hAdapter;
+     for (UINT i = 0; i < pDestroy->NumAllocations; i++) {
+         PRIVA_ALLOC alloc = (PRIVA_ALLOC)pDestroy->pAllocationList[i];
+         if (alloc != NULL) {
+-            if (alloc->MappedVa != NULL && alloc->Mdl != NULL) {
+-                MmUnmapLockedPages(alloc->MappedVa, alloc->Mdl);
+-                alloc->MappedVa = NULL;
+-                alloc->Mdl = NULL;
+-            }
++            InterlockedCompareExchangePointer(&adp->ScanSrc, NULL, alloc);
++            KeFlushQueuedDpcs();
+             ExFreePoolWithTag(alloc, WDDM2_POOL_TAG);
+         }
+     }
+@@ -1159,7 +1233,7 @@
+     _Inout_ DXGKARG_BUILDPAGINGBUFFER *pBuild
+     )
+ {
+-    UNREFERENCED_PARAMETER(hAdapter);
++    PRIVA_ADAPTER adp = (PRIVA_ADAPTER)hAdapter;
+     if (pBuild->Operation == DXGK_OPERATION_MAP_APERTURE_SEGMENT) {
+         PRIVA_ALLOC alloc = (PRIVA_ALLOC)pBuild->MapApertureSegment.hAllocation;
+         if (alloc != NULL && pBuild->MapApertureSegment.pMdl != NULL) {
+@@ -1169,6 +1243,8 @@
+     } else if (pBuild->Operation == DXGK_OPERATION_UNMAP_APERTURE_SEGMENT) {
+         PRIVA_ALLOC alloc = (PRIVA_ALLOC)pBuild->UnmapApertureSegment.hAllocation;
+         if (alloc != NULL) {
++            InterlockedCompareExchangePointer(&adp->ScanSrc, NULL, alloc);
++            KeFlushQueuedDpcs();
+             alloc->MappedVa = NULL;
+             alloc->Mdl = NULL;
+         }
+@@ -1253,9 +1329,7 @@
+     notify.DmaCompleted.NodeOrdinal       = node;
+     notify.DmaCompleted.EngineOrdinal     = pSubmit->EngineOrdinal;
+ 
+-    adp->DxgkIf.DxgkCbNotifyInterrupt(adp->DeviceHandle, &notify);
+-    adp->DxgkIf.DxgkCbQueueDpc(adp->DeviceHandle);
+-    return STATUS_SUCCESS;
++    return RivaNotify(adp, &notify);
+ }
+ 
+ static NTSTATUS APIENTRY
+@@ -1272,9 +1346,7 @@
+     notify.DmaPreempted.LastCompletedFenceId = (UINT)InterlockedCompareExchange(&adp->LastCompletedFence[pPreempt->NodeOrdinal], 0, 0);
+     notify.DmaPreempted.NodeOrdinal = pPreempt->NodeOrdinal;
+     notify.DmaPreempted.EngineOrdinal = pPreempt->EngineOrdinal;
+-    adp->DxgkIf.DxgkCbNotifyInterrupt(adp->DeviceHandle, &notify);
+-    adp->DxgkIf.DxgkCbQueueDpc(adp->DeviceHandle);
+-    return STATUS_SUCCESS;
++    return RivaNotify(adp, &notify);
+ }
+ 
+ static NTSTATUS APIENTRY
+@@ -1313,12 +1385,8 @@
+     if (InterruptType == DXGK_INTERRUPT_CRTC_VSYNC) {
+         if (EnableInterrupt) {
+             InterlockedExchange(&adp->VsyncEnabled, 1);
+-            LARGE_INTEGER due;
+-            due.QuadPart = -166667LL; /* 16.67 ms (60 Hz) */
+-            KeSetTimerEx(&adp->VsyncTimer, due, 16, &adp->VsyncDpc);
+         } else {
+             InterlockedExchange(&adp->VsyncEnabled, 0);
+-            KeCancelTimer(&adp->VsyncTimer);
+         }
+     }
+     return STATUS_SUCCESS;
+@@ -1591,9 +1659,10 @@
+         WriteDiagDword(L"BootFailCount", 0);
+         WriteDiagDword(L"DiagStep", 0x09);
+     }
+-    PRIVA_ALLOC primary = (PRIVA_ALLOC)pAddr->hAllocation;
+-    if (primary != NULL && primary->MappedVa != NULL) {
+-        ScanoutBlitSurface(adp, (const UCHAR *)primary->MappedVa, primary->Width, primary->Height, primary->Pitch);
++    adp->FlipAddress = pAddr->PrimaryAddress;
++    if (pAddr->hAllocation != NULL) {
++        InterlockedExchangePointer(&adp->ScanSrc, pAddr->hAllocation);
++        InterlockedExchange(&adp->ScanDirty, 1);
+     }
+     return STATUS_SUCCESS;
+ }
